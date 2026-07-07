@@ -25,6 +25,7 @@ This project aims to build a highly available, fault-tolerant, and cost-aware **
 | **Database**     | PostgreSQL                          | The system relies heavily on ACID properties to ensure dual-write consistency and relational queries between the "Upload Session Table" and the "Chunk State Table".                     |
 | **Cache & Lock** | Redis                               | Acts as a cache to accelerate chunk state queries and implements Distributed Locks to resolve race conditions during concurrent multi-user uploads.                                      |
 | **Storage**      | MinIO (Local) / AWS S3 (Production) | MinIO is fully compatible with the S3 API. It allows zero-cost local simulation of various failure modes in distributed object storage and seamless switching to AWS S3 upon deployment. |
+| **AI Processing** | Gemini API / LLM HTTP Client        | Analyzes successfully assembled files asynchronously to generate summary and relevant tags.                                                                                             |
 
 ---
 
@@ -58,3 +59,13 @@ To prevent incomplete uploads from occupying storage space indefinitely:
 
 - Implement a Cron Job to periodically scan the DB for sessions with a `CreatedAt` older than 7 days (configurable TTL) and a `Pending` status.
 - Proactively call S3's `AbortMultipartUpload` API to clean up the orphaned chunks and mark the DB state as `Failed/Aborted`.
+
+### 5. Asynchronous AI Agent (File Summary & Tag Generation)
+
+After a file is successfully uploaded and assembled (Multipart Upload completed):
+
+- **Event Publishing:** The API server publishes a message to a Redis Queue (e.g. `tasks:ai_analysis`) containing metadata like `session_id`, `file_id`, and `file_name`.
+- **Task Ingestion:** A background pool of Goroutines (AI Workers) blocks on the queue (using `BRPOP` or Redis Stream consumer groups) to ingest completed files.
+- **Content Retrieval:** The AI Worker downloads the assembled file (or reads a chunk of it) from MinIO/S3.
+- **LLM Call:** The worker calls the LLM (e.g., Gemini API) with a structured prompt, requesting a concise summary and semantic tags in JSON format.
+- **Database Persistence:** The worker writes the results (summary, tags) back to PostgreSQL, updating the AI processing status to `completed` or `failed`.
