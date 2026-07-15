@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sort"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -90,10 +91,48 @@ func (s *s3Storage) CompleteMultipartUpload(ctx context.Context, fileName string
 func (s *s3Storage) AbortMultipartUpload(ctx context.Context, fileName string, uploadID string) error {
 	input := &s3.AbortMultipartUploadInput{
 		Bucket:   aws.String(s.bucket),
-		Key:      aws.String(fileName),
+		Key:      aws.String(uploadID),
 		UploadId: aws.String(uploadID),
 	}
 
 	_, err := s.client.AbortMultipartUpload(ctx, input)
 	return err
+}
+
+// GetObject streams the file content of an object from S3/MinIO.
+//
+// Returns a ReadCloser — the caller MUST defer close it to release the HTTP connection.
+// We intentionally return the raw stream rather than reading all bytes here,
+// so large files do not force a full in-memory load before the LLM call.
+func (s *s3Storage) GetObject(ctx context.Context, objectKey string) (io.ReadCloser, error) {
+	input := &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(objectKey),
+	}
+
+	resp, err := s.client.GetObject(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+
+	// resp.Body is an io.ReadCloser backed by the HTTP response body.
+	return resp.Body, nil
+}
+
+// GeneratePresignedURL generates a short-lived, pre-authenticated URL for an object.
+//
+// This is the preferred method when the LLM API supports remote URL fetching,
+// as it avoids streaming the file through our server entirely.
+func (s *s3Storage) GeneratePresignedURL(ctx context.Context, objectKey string, ttl time.Duration) (string, error) {
+	presignClient := s3.NewPresignClient(s.client)
+
+	req, err := presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(objectKey),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", err
+	}
+
+	return req.URL, nil
 }
