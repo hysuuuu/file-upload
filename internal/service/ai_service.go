@@ -8,6 +8,14 @@ import (
 	"google.golang.org/genai"
 )
 
+// maxContextChars is the soft cap on preprocessed text injected into the prompt.
+//
+// gemini-2.5-flash supports ~1M tokens, but injecting extremely large documents
+// increases latency and cost significantly. We truncate at ~100k characters (~25k tokens),
+// which covers the meaningful content of almost all business documents.
+// For documents that exceed this, consider chunking strategies in the future.
+const maxContextChars = 100_000
+
 // AnalysisResult represents the structured response expected from the LLM.
 type AnalysisResult struct {
 	Summary string   `json:"summary"`
@@ -22,17 +30,13 @@ type AIService interface {
 
 // GeminiAIService is a concrete implementation of AIService using the official Gemini Go SDK.
 //
-// We use the google.golang.org/genai SDK (v1.63.0+) which wraps the Generative Language API.
-// The client is thread-safe and reusable across multiple goroutines.
+// The client is thread-safe and reused across all concurrent AIWorker goroutines.
 type GeminiAIService struct {
 	client *genai.Client
 	model  string
 }
 
-// NewGeminiAIService initializes a Gemini AI service using the official Go SDK.
-//
-// The SDK handles authentication via the GEMINI_API_KEY environment variable,
-// or you can pass the key explicitly using genai.NewClient(ctx, &genai.ClientConfig{APIKey: key}).
+// NewGeminiAIService initialises a Gemini AI service using the official Go SDK.
 func NewGeminiAIService(ctx context.Context, apiKey string) (*GeminiAIService, error) {
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:  apiKey,
@@ -44,41 +48,64 @@ func NewGeminiAIService(ctx context.Context, apiKey string) (*GeminiAIService, e
 
 	return &GeminiAIService{
 		client: client,
-		// gemini-2.5-flash is optimised for fast, cost-effective analysis tasks.
-		// Switch to gemini-2.5-pro for richer reasoning on complex documents.
+		// gemini-2.5-flash: fast and cost-effective for document analysis tasks.
+		// Switch to gemini-2.5-pro for richer reasoning on complex/dense documents.
 		model: "gemini-2.5-flash",
 	}, nil
 }
 
 // AnalyzeFile implements the AIService interface.
 //
-// Strategy: We ask Gemini to respond with a strict JSON schema (Structured Output).
-// This avoids fragile regex parsing of free-form LLM text and gives us type-safe deserialization.
-//
-// For binary files (images, PDFs), you would use the Gemini File API or inline base64 Parts
-// instead of passing raw bytes as text. This implementation handles text-based content.
+// Pipeline:
+//  1. Preprocess — route file bytes through the appropriate format handler
+//     (CSV→Markdown table, PDF→extracted text, DOCX→parsed paragraphs, etc.)
+//     This is the core defence against LLM hallucinations caused by raw binary
+//     or poorly structured text entering the context window.
+//  2. Truncate — soft-cap the processed text to maxContextChars to control
+//     latency and API cost on unusually large documents.
+//  3. Prompt — inject the structured text into a strict JSON-output prompt.
+//  4. Parse — unmarshal the Structured Output response directly into AnalysisResult.
 func (s *GeminiAIService) AnalyzeFile(ctx context.Context, fileContent []byte, fileName string) (*AnalysisResult, error) {
-	// Build the prompt. We embed the raw file content as text.
-	// For binary files, use genai.Part with InlineData instead.
-	prompt := fmt.Sprintf(
-		`You are an AI assistant that analyzes uploaded files.
-Analyze the following content from the file named "%s".
-Respond ONLY with a valid JSON object containing exactly two keys:
-- "summary": a concise 2-3 sentence summary of the content
-- "tags": an array of 3-7 relevant keyword strings
+	// ── Step 1: Preprocess ────────────────────────────────────────────────────
+	processedText, err := PreprocessDocument(fileContent, fileName)
+	if err != nil {
+		return nil, fmt.Errorf("preprocessing failed for '%s': %w", fileName, err)
+	}
 
-File content:
+	if processedText == "" {
+		return nil, fmt.Errorf("preprocessor returned empty content for '%s' — file may be blank", fileName)
+	}
+
+	// ── Step 2: Truncate ──────────────────────────────────────────────────────
+	// Add a visible truncation notice so the LLM knows the content was cut off,
+	// preventing it from fabricating a "complete" summary of missing content.
+	if len(processedText) > maxContextChars {
+		processedText = processedText[:maxContextChars] +
+			"\n\n[... content truncated at 100,000 characters — document continues beyond this point ...]"
+	}
+
+	// ── Step 3: Build prompt ──────────────────────────────────────────────────
+	prompt := fmt.Sprintf(
+		`You are a document analysis assistant. You will be given the extracted text content of a file.
+Your task is to analyze it and respond ONLY with a valid JSON object — no markdown fences, no extra text.
+
+The JSON must have exactly these two keys:
+- "summary": a concise 2-4 sentence summary capturing the main purpose and key points
+- "tags":    an array of 3-8 relevant keyword strings (lowercase, single words or short phrases)
+
+File name: %s
+
+Document content:
 ---
 %s
----`, fileName, string(fileContent))
+---`, fileName, processedText)
 
-	// GenerateContent sends a single-turn request to the Gemini API.
-	// We configure response_mime_type to force JSON output — this is the
-	// "Structured Output" approach that avoids markdown-wrapped JSON responses.
+	// ── Step 4: Call Gemini API ───────────────────────────────────────────────
+	// ResponseMIMEType enforces JSON output at the API level, preventing the model
+	// from wrapping the response in ```json ... ``` markdown blocks.
 	result, err := s.client.Models.GenerateContent(ctx, s.model,
 		genai.Text(prompt),
 		&genai.GenerateContentConfig{
-			// Forcing JSON mime type ensures the model skips markdown code fences.
 			ResponseMIMEType: "application/json",
 		},
 	)
@@ -86,18 +113,16 @@ File content:
 		return nil, fmt.Errorf("gemini API request failed: %w", err)
 	}
 
-	// Extract text from the first candidate's first part.
-	// The Gemini SDK may return multiple candidates; we always use the primary one.
 	if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
-		return nil, fmt.Errorf("gemini returned empty response with no candidates")
+		return nil, fmt.Errorf("gemini returned an empty response with no candidates")
 	}
 
 	responseText := result.Candidates[0].Content.Parts[0].Text
 
-	// Unmarshal the structured JSON response into our AnalysisResult type.
+	// ── Step 5: Unmarshal ─────────────────────────────────────────────────────
 	var analysis AnalysisResult
 	if err := json.Unmarshal([]byte(responseText), &analysis); err != nil {
-		return nil, fmt.Errorf("failed to parse gemini JSON response: %w (raw: %s)", err, responseText)
+		return nil, fmt.Errorf("failed to parse gemini JSON response: %w\nraw response: %s", err, responseText)
 	}
 
 	return &analysis, nil
