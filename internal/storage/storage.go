@@ -16,18 +16,18 @@ type PartMetadata struct {
 type Storage interface {
 	// InitiateMultipartUpload starts a new multipart upload session in S3.
 	// Returns the S3-generated UploadID.
-	InitiateMultipartUpload(ctx context.Context, fileName string) (uploadID string, err error)
+	InitiateMultipartUpload(ctx context.Context, objectKey string) (uploadID string, err error)
 
 	// UploadPart uploads a single chunk of data to S3.
 	// It should take the part number, upload ID, and the data stream.
-	UploadPart(ctx context.Context, fileName string, uploadID string, partNumber int, body io.Reader) (PartMetadata, error)
+	UploadPart(ctx context.Context, objectKey string, uploadID string, partNumber int, body io.Reader) (PartMetadata, error)
 
 	// CompleteMultipartUpload assembles all uploaded parts into the final file.
-	CompleteMultipartUpload(ctx context.Context, fileName string, uploadID string, parts []PartMetadata) error
+	CompleteMultipartUpload(ctx context.Context, objectKey string, uploadID string, parts []PartMetadata) error
 
 	// AbortMultipartUpload cancels the upload and cleans up any uploaded parts.
 	// Crucial for the Garbage Collection (GC) workflow.
-	AbortMultipartUpload(ctx context.Context, fileName string, uploadID string) error
+	AbortMultipartUpload(ctx context.Context, objectKey string, uploadID string) error
 
 	// GetObject downloads a stored file from S3/MinIO and returns a streaming ReadCloser.
 	// Caller MUST close the returned ReadCloser to avoid connection leaks.

@@ -25,10 +25,10 @@ func NewS3Storage(client *s3.Client, bucket string) Storage {
 }
 
 // InitiateMultipartUpload starts a new multipart upload session in S3 and returns the UploadID.
-func (s *s3Storage) InitiateMultipartUpload(ctx context.Context, fileName string) (uploadID string, err error) {
+func (s *s3Storage) InitiateMultipartUpload(ctx context.Context, objectKey string) (uploadID string, err error) {
 	input := &s3.CreateMultipartUploadInput{
 		Bucket: aws.String(s.bucket),
-		Key:    aws.String(fileName),
+		Key:    aws.String(objectKey),
 	}
 
 	resp, err := s.client.CreateMultipartUpload(ctx, input)
@@ -40,10 +40,10 @@ func (s *s3Storage) InitiateMultipartUpload(ctx context.Context, fileName string
 }
 
 // UploadPart uploads a single chunk of data to S3 and returns the uploaded part's metadata (PartNumber and ETag).
-func (s *s3Storage) UploadPart(ctx context.Context, fileName string, uploadID string, partNumber int, body io.Reader) (PartMetadata, error) {
+func (s *s3Storage) UploadPart(ctx context.Context, objectKey string, uploadID string, partNumber int, body io.Reader) (PartMetadata, error) {
 	input := &s3.UploadPartInput{
 		Bucket:     aws.String(s.bucket),
-		Key:        aws.String(fileName),
+		Key:        aws.String(objectKey),
 		PartNumber: aws.Int32(int32(partNumber)),
 		UploadId:   aws.String(uploadID),
 		Body:       body,
@@ -61,7 +61,7 @@ func (s *s3Storage) UploadPart(ctx context.Context, fileName string, uploadID st
 }
 
 // CompleteMultipartUpload aggregates all uploaded parts, sorts them, and merges them into the final file in S3.
-func (s *s3Storage) CompleteMultipartUpload(ctx context.Context, fileName string, uploadID string, parts []PartMetadata) error {
+func (s *s3Storage) CompleteMultipartUpload(ctx context.Context, objectKey string, uploadID string, parts []PartMetadata) error {
 	var completedParts []types.CompletedPart
 	for _, part := range parts {
 		completedParts = append(completedParts, types.CompletedPart{
@@ -76,7 +76,7 @@ func (s *s3Storage) CompleteMultipartUpload(ctx context.Context, fileName string
 
 	input := &s3.CompleteMultipartUploadInput{
 		Bucket:   aws.String(s.bucket),
-		Key:      aws.String(fileName),
+		Key:      aws.String(objectKey),
 		UploadId: aws.String(uploadID),
 		MultipartUpload: &types.CompletedMultipartUpload{
 			Parts: completedParts,
@@ -88,10 +88,10 @@ func (s *s3Storage) CompleteMultipartUpload(ctx context.Context, fileName string
 }
 
 // AbortMultipartUpload cancels the session and deletes all uploaded parts to avoid orphan storage costs.
-func (s *s3Storage) AbortMultipartUpload(ctx context.Context, fileName string, uploadID string) error {
+func (s *s3Storage) AbortMultipartUpload(ctx context.Context, objectKey string, uploadID string) error {
 	input := &s3.AbortMultipartUploadInput{
 		Bucket:   aws.String(s.bucket),
-		Key:      aws.String(uploadID),
+		Key:      aws.String(objectKey),
 		UploadId: aws.String(uploadID),
 	}
 
