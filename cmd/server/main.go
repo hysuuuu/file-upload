@@ -23,8 +23,8 @@ import (
 )
 
 func main() {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// ── 1. PostgreSQL ───────────────────────────────────────────────────────────
 	dbDSN := os.Getenv("DB_DSN")
@@ -92,6 +92,7 @@ func main() {
 
 	// ── 4. Repository & Storage layers ─────────────────────────────────────────
 	analysisRepo := repository.NewPostgresAnalysisRepository(db)
+	uploadRepo := repository.NewPostgresUploadRepository(db)
 	stor := storage.NewS3Storage(s3Client, s3Bucket)
 
 	// ── 5. AI Service ───────────────────────────────────────────────────────────
@@ -118,19 +119,16 @@ func main() {
 	const queueName = "ai:analysis:queue"
 	const workerCount = 3 // Tune based on Gemini API quota and server CPU
 
-	aiWorker := worker.NewAIWorker(stor, aiSvc, analysisRepo, rdb, queueName)
+	aiWorker := worker.NewAIWorker(stor, aiSvc, analysisRepo, uploadRepo, rdb, queueName)
 	aiWorker.Start(ctx, workerCount)
 
 	fmt.Println("✓ Robust Multipart Upload System initialized — AI Worker pool running")
 
 	// ── 7. Graceful shutdown ────────────────────────────────────────────────────
 	// Block until SIGINT (Ctrl+C) or SIGTERM (Docker/K8s stop signal).
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	<-ctx.Done()
 
 	log.Println("Shutdown signal received — stopping worker pool...")
-	cancel()        // Signal all goroutines to exit their loops.
 	aiWorker.Stop() // Wait for in-flight tasks to complete.
 	log.Println("Server shut down cleanly.")
 }
