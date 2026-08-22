@@ -12,9 +12,8 @@ type UploadRepository interface {
 	// It should take an UploadSession model and return the created record or an error.
 	CreateSession(ctx context.Context, session *UploadSession) error
 
-	// GetSessionByFileID retrieves a session using the unique FileID.
-	// This is crucial for checking if an upload for a specific file already exists.
-	GetSessionByFileID(ctx context.Context, fileID string) (*UploadSession, error)
+	// GetSessionByID retrieves a session using its unique UUID.
+	GetSessionByID(ctx context.Context, id uuid.UUID) (*UploadSession, error)
 
 	// UpdateSessionStatus updates the status of the overall upload.
 	UpdateSessionStatus(ctx context.Context, status UploadStatus, id uuid.UUID) error

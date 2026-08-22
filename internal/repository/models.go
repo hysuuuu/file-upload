@@ -29,7 +29,6 @@ type UploadSession struct {
 	ID         uuid.UUID    `db:"id"`
 	FileName   string       `db:"file_name"`
 	FileSize   int64        `db:"file_size"`
-	FileID     string       `db:"file_id"`
 	Status     UploadStatus `db:"status"`
 	S3UploadID string       `db:"s3_upload_id"`
 	CreatedAt  time.Time    `db:"created_at"`

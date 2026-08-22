@@ -9,7 +9,6 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     file_name TEXT NOT NULL,
     file_size BIGINT NOT NULL,
-    file_id TEXT NOT NULL,
     status upload_status NOT NULL DEFAULT 'pending',
     s3_upload_id TEXT NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,

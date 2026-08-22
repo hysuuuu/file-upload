@@ -125,12 +125,15 @@ func (w *AIWorker) run(ctx context.Context, workerID int) {
 // processTask executes the full AI analysis pipeline for a single uploaded file.
 func (w *AIWorker) processTask(ctx context.Context, payload AnalysisTaskPayload) error {
 	// Step 1: Fetch latest Session from PostgreSQL (Thin Payload hydration)
-	session, err := w.uploadRepo.GetSessionByFileID(ctx, payload.FileID)
+	sessionID, err := uuid.Parse(payload.FileID)
+	if err != nil {
+		return fmt.Errorf("invalid file_id uuid '%s': %w", payload.FileID, err)
+	}
+
+	session, err := w.uploadRepo.GetSessionByID(ctx, sessionID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch session for file_id '%s': %w", payload.FileID, err)
 	}
-
-	sessionID := session.ID
 
 	// Step 2: Mark the analysis as 'processing'
 	if err := w.upsertStatus(ctx, sessionID, repository.AIStatusProcessing, nil, nil); err != nil {
@@ -139,7 +142,7 @@ func (w *AIWorker) processTask(ctx context.Context, payload AnalysisTaskPayload)
 
 	// Step 3: Download file content from MinIO/S3.
 	// ObjectKey is derived exactly how the upload handler does it.
-	objectKey := session.FileID + filepath.Ext(session.FileName)
+	objectKey := session.ID.String() + filepath.Ext(session.FileName)
 
 	fileContent, err := w.downloadFile(ctx, objectKey)
 	if err != nil {

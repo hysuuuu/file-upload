@@ -44,8 +44,8 @@ func (h *UploadHandler) HandleInitiate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// generate a unique ID for tracking and as the S3 object key to avoid collisions
-	fileID := uuid.New().String()
-	objectKey := fileID + filepath.Ext(req.FileName)
+	sessionID := uuid.New()
+	objectKey := sessionID.String() + filepath.Ext(req.FileName)
 
 	uploadID, err := h.storage.InitiateMultipartUpload(r.Context(), objectKey)
 	if err != nil {
@@ -54,9 +54,9 @@ func (h *UploadHandler) HandleInitiate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session := &repository.UploadSession{
+		ID:         sessionID,
 		FileName:   req.FileName,
 		FileSize:   req.FileSize,
-		FileID:     fileID,
 		Status:     repository.StatusPending,
 		S3UploadID: uploadID,
 	}
@@ -70,7 +70,6 @@ func (h *UploadHandler) HandleInitiate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"session_id": session.ID,
-		"file_id":    session.FileID,
 		"upload_id":  session.S3UploadID, // give to client if they need to send parts
 	})
 }
@@ -84,7 +83,13 @@ func (h *UploadHandler) HandleUploadPart(w http.ResponseWriter, r *http.Request)
 	// 4. Save the returned ETag and part status to DB via h.repo.UpsertChunkState.
 	// 5. Return success JSON.
 
-	session, err := h.repo.GetSessionByFileID(r.Context(), r.PathValue("uploadId"))
+	sessionID, err := uuid.Parse(r.PathValue("uploadId"))
+	if err != nil {
+		http.Error(w, "invalid session ID", http.StatusBadRequest)
+		return
+	}
+
+	session, err := h.repo.GetSessionByID(r.Context(), sessionID)
 	if err != nil {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
@@ -96,7 +101,7 @@ func (h *UploadHandler) HandleUploadPart(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	objectKey := session.FileID + filepath.Ext(session.FileName)
+	objectKey := session.ID.String() + filepath.Ext(session.FileName)
 
 	metaData, err := h.storage.UploadPart(r.Context(), objectKey, session.S3UploadID, partNum, r.Body)
 	if err != nil {
@@ -123,13 +128,19 @@ func (h *UploadHandler) HandleUploadPart(w http.ResponseWriter, r *http.Request)
 // Method: POST /upload/{uploadId}/complete
 func (h *UploadHandler) HandleComplete(w http.ResponseWriter, r *http.Request) {
 	// 1. Hydrate session from DB using the ID in the URL.
-	session, err := h.repo.GetSessionByFileID(r.Context(), r.PathValue("uploadId"))
+	sessionID, err := uuid.Parse(r.PathValue("uploadId"))
+	if err != nil {
+		http.Error(w, "invalid session ID", http.StatusBadRequest)
+		return
+	}
+
+	session, err := h.repo.GetSessionByID(r.Context(), sessionID)
 	if err != nil {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
 
-	objectKey := session.FileID + filepath.Ext(session.FileName)
+	objectKey := session.ID.String() + filepath.Ext(session.FileName)
 
 	// 2. Fetch the verified chunk list from the DB (Server-Side Source of Truth).
 	chunks, err := h.repo.GetChunksBySessionID(r.Context(), session.ID)
@@ -162,7 +173,7 @@ func (h *UploadHandler) HandleComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 6. Push event to Redis so the AI worker wakes up and analyzes the file.
-	payload, _ := json.Marshal(map[string]string{"file_id": session.FileID})
+	payload, _ := json.Marshal(map[string]string{"file_id": session.ID.String()})
 	if err := h.rdb.LPush(r.Context(), "ai:analysis:queue", payload).Err(); err != nil {
 		// ponytail: we log the error (or ignore it here) but DO NOT fail the HTTP request.
 		// The user's file is safe. AI processing is async and can be retried later.
@@ -175,8 +186,14 @@ func (h *UploadHandler) HandleComplete(w http.ResponseWriter, r *http.Request) {
 // The client calls this after reconnecting to figure out which parts to skip and which to re-upload.
 // Method: GET /upload/{uploadId}/status
 func (h *UploadHandler) HandleStatus(w http.ResponseWriter, r *http.Request) {
-	// 1. Hydrate session from DB using the file_id in the URL.
-	session, err := h.repo.GetSessionByFileID(r.Context(), r.PathValue("uploadId"))
+	// 1. Hydrate session from DB using the ID in the URL.
+	sessionID, err := uuid.Parse(r.PathValue("uploadId"))
+	if err != nil {
+		http.Error(w, "invalid session ID", http.StatusBadRequest)
+		return
+	}
+
+	session, err := h.repo.GetSessionByID(r.Context(), sessionID)
 	if err != nil {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return

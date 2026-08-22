@@ -18,26 +18,26 @@ func NewPostgresUploadRepository(db *sqlx.DB) UploadRepository {
 
 func (r *postgresUploadRepository) CreateSession(ctx context.Context, session *UploadSession) error {
 	query := `
-		INSERT INTO upload_sessions (file_name, file_size, file_id, status, s3_upload_id)
+		INSERT INTO upload_sessions (id, file_name, file_size, status, s3_upload_id)
 		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, created_at, updated_at`
+		RETURNING created_at, updated_at`
 
 	err := r.db.QueryRowContext(ctx, query,
+		session.ID,
 		session.FileName,
 		session.FileSize,
-		session.FileID,
 		session.Status,
 		session.S3UploadID,
-	).Scan(&session.ID, &session.CreatedAt, &session.UpdatedAt)
+	).Scan(&session.CreatedAt, &session.UpdatedAt)
 
 	return err
 }
 
-func (r *postgresUploadRepository) GetSessionByFileID(ctx context.Context, fileID string) (*UploadSession, error) {
+func (r *postgresUploadRepository) GetSessionByID(ctx context.Context, id uuid.UUID) (*UploadSession, error) {
 	var session UploadSession
-	query := `SELECT * FROM upload_sessions WHERE file_id = $1`
+	query := `SELECT * FROM upload_sessions WHERE id = $1`
 
-	err := r.db.GetContext(ctx, &session, query, fileID)
+	err := r.db.GetContext(ctx, &session, query, id)
 	if err != nil {
 		return nil, err
 	}

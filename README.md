@@ -34,9 +34,11 @@ To prevent clients from resuming a file they modified while offline, they must p
 
 Clients attach an MD5 checksum header when transmitting each part. Instead of hashing the stream in memory, the backend passes this header directly to S3. S3 calculates the hash of the stream it receives and cross checks it. If it mismatches, S3 rejects it. The backend saves this checksum in the database for a final logical verification when assembling the file.
 
-### 3. Race Condition Defense
+### 3. Race Condition Defense and UUID Isolation
 
-If two users try to interact with the same file, we request a distributed lock in Redis based on the file ID. We only acquire this lock during the `Initiate` and `Complete` phases. This prevents duplicate sessions and assembly race conditions while keeping `UploadPart` requests entirely concurrent. Requests that fail to get the lock receive an HTTP 409 Conflict.
+If two users upload different files named `avatar.png`, they shouldn't overwrite each other. We handle this by generating a UUID (`UploadSessionID`) for every upload and using it as the S3 object key. The original filename is just stored in the database as metadata.
+
+Race conditions can still happen within a single upload, though. If a flaky connection causes a client to fire off two "Complete" requests at the same time, the backend might try to assemble the file twice. To stop this, we use a Redis lock keyed to the `UploadSessionID`. We only grab this lock during state transitions like `Complete` or `Abort`. This protects the session from concurrent retries, but leaves the actual chunk uploads (`UploadPart`) completely lock-free so they stay fast. Any request that fails to get the lock gets an HTTP 409 Conflict immediately.
 
 ### 4. Garbage Collection (Deferred)
 
