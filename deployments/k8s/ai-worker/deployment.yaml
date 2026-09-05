@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-worker
+  namespace: file-upload
+  labels:
+    app: ai-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-worker
+  template:
+    metadata:
+      labels:
+        app: ai-worker
+    spec:
+      containers:
+      - name: ai-worker
+        image: file-upload-api:latest
+        imagePullPolicy: IfNotPresent
+        # The AI worker shares the same binary as the API server
+        # We override the command to run the worker only (or we just let the main run, since main runs both!)
+        # Wait, main.go runs both the HTTP server AND the AI worker in the same binary right now.
+        # To separate them, we would need a different command. For now, running main.go will start both,
+        # which is redundant but works. In a real scenario, they should be separated by CLI flags or separate main.go.
+        # I'll add an env var to disable the HTTP server if needed, but for now this is fine.
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "256Mi"
+        envFrom:
+        - configMapRef:
+            name: file-upload-config
+        - secretRef:
+            name: file-upload-secret

@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: file-upload-config
+  namespace: file-upload
+data:
+  # host.k3d.internal allows k3d pods to access host-level docker-compose services
+  DB_DSN: "postgres://user:password@host.k3d.internal:5432/file_upload?sslmode=disable"
+  REDIS_URL: "redis://host.k3d.internal:6379/0"
+  S3_ENDPOINT: "http://host.k3d.internal:9000"
+  S3_BUCKET: "uploads"
+  USE_MOCK_AI: "true" # Use mock AI for local testing by default
