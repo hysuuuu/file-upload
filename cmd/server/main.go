@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"net/http"
 	"os/signal"
 	"syscall"
 
+	"file-upload/internal/api"
 	"file-upload/internal/repository"
 	"file-upload/internal/service"
 	"file-upload/internal/storage"
@@ -124,11 +126,52 @@ func main() {
 
 	fmt.Println("✓ Robust Multipart Upload System initialized — AI Worker pool running")
 
-	// ── 7. Graceful shutdown ────────────────────────────────────────────────────
+	// ── 7. HTTP Server & Probes ─────────────────────────────────────────────────
+	mux := http.NewServeMux()
+	
+	uploadHandler := api.NewUploadHandler(uploadRepo, stor, rdb)
+	api.SetupRoutes(mux, uploadHandler)
+	
+	// Liveness probe
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("ok"))
+	})
+	
+	// Readiness probe
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := db.Ping(); err != nil {
+			http.Error(w, "db not ready", http.StatusServiceUnavailable)
+			return
+		}
+		if err := rdb.Ping(r.Context()).Err(); err != nil {
+			http.Error(w, "redis not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("ready"))
+	})
+
+	server := &http.Server{
+		Addr:    ":8080",
+		Handler: mux,
+	}
+
+	go func() {
+		log.Println("Starting HTTP server on :8080...")
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("HTTP server failed: %v", err)
+		}
+	}()
+
+	// ── 8. Graceful shutdown ────────────────────────────────────────────────────
 	// Block until SIGINT (Ctrl+C) or SIGTERM (Docker/K8s stop signal).
 	<-ctx.Done()
 
-	log.Println("Shutdown signal received — stopping worker pool...")
+	log.Println("Shutdown signal received — stopping services...")
+	if err := server.Shutdown(context.Background()); err != nil {
+		log.Printf("HTTP server shutdown error: %v", err)
+	}
 	aiWorker.Stop() // Wait for in-flight tasks to complete.
 	log.Println("Server shut down cleanly.")
 }
