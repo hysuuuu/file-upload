@@ -1,0 +1,6 @@
+apiVersion: v2
+name: file-upload
+description: A Helm chart for the Robust Multipart File Upload system
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

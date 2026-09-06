@@ -1,0 +1,58 @@
+# Default values for file-upload.
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+environment: "development"
+
+global:
+  useMockAI: "true"
+
+image:
+  repository: file-upload-api
+  pullPolicy: IfNotPresent
+  tag: "latest"
+
+apiServer:
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  service:
+    port: 80
+
+aiWorker:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+ingress:
+  enabled: true
+  className: "traefik"
+
+hpa:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+
+# Database and External Services Configuration
+config:
+  dbDsn: "postgres://user:password@host.k3d.internal:5432/file_upload?sslmode=disable"
+  redisUrl: "redis://host.k3d.internal:6379/0"
+  s3Endpoint: "http://host.k3d.internal:9000"
+  s3Bucket: "uploads"
+
+# Secrets (In production, inject these via CI/CD, do not hardcode)
+secret:
+  s3AccessKey: "minioadmin"
+  s3SecretKey: "minioadmin"
+  geminiApiKey: "replace-me-in-production"
